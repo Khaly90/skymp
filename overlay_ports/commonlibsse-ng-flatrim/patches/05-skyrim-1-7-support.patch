@@ -1,0 +1,86 @@
+diff --git a/include/REL/Module.h b/include/REL/Module.h
+index 54a484c..96ca81f 100644
+--- a/include/REL/Module.h
++++ b/include/REL/Module.h
+@@ -169,6 +169,7 @@ namespace REL
+ 						_instance._runtime = Runtime::VR;
+ 						break;
+ 					case 6:
++					case 7:
+ 						_instance._runtime = Runtime::AE;
+ 						break;
+ 					default:
+@@ -340,6 +341,7 @@ namespace REL
+ 						_runtime = Runtime::VR;
+ 						break;
+ 					case 6:
++					case 7:
+ 						_runtime = Runtime::AE;
+ 						break;
+ 					default:
+diff --git a/src/REL/ID.cpp b/src/REL/ID.cpp
+index 8d6104a..57d43cd 100644
+--- a/src/REL/ID.cpp
++++ b/src/REL/ID.cpp
+@@ -95,6 +95,61 @@ namespace REL
+ 
+ 	bool IDDatabase::load_file(stl::zwstring a_filename, Version a_version, std::uint8_t a_formatVersion, bool a_failOnError)
+ 	{
++		// Address Library format 5 (Skyrim 1.7.x): dense table, offset[id], 0 = no entry
++		{
++			std::ifstream probe(a_filename.data(), std::ios::in | std::ios::binary);
++			std::int32_t fmt = 0;
++			if (probe.is_open() && probe.read(reinterpret_cast<char*>(&fmt), sizeof(fmt)) && fmt == 5) {
++				std::int32_t ver[4]{};
++				std::int32_t ptrSize = 0;
++				std::int32_t reserved = 0;
++				std::int32_t count = 0;
++				probe.read(reinterpret_cast<char*>(ver), sizeof(ver));
++				probe.ignore(64);
++				probe.read(reinterpret_cast<char*>(&ptrSize), sizeof(ptrSize));
++				probe.read(reinterpret_cast<char*>(&reserved), sizeof(reserved));
++				probe.read(reinterpret_cast<char*>(&count), sizeof(count));
++				if (!probe || count <= 0) {
++					return stl::report_and_error("invalid address library file (format 5)"sv, a_failOnError);
++				}
++				const Version fileVersion{
++					static_cast<std::uint16_t>(ver[0]), static_cast<std::uint16_t>(ver[1]),
++					static_cast<std::uint16_t>(ver[2]), static_cast<std::uint16_t>(ver[3])
++				};
++				if (fileVersion != a_version) {
++					return stl::report_and_error("version mismatch"sv, a_failOnError);
++				}
++				std::vector<std::uint32_t> offsets(static_cast<std::size_t>(count));
++				probe.read(reinterpret_cast<char*>(offsets.data()), static_cast<std::streamsize>(offsets.size() * sizeof(std::uint32_t)));
++				if (!probe) {
++					return stl::report_and_error("truncated address library file (format 5)"sv, a_failOnError);
++				}
++				std::size_t used = 0;
++				for (const auto off : offsets) {
++					if (off != 0) {
++						++used;
++					}
++				}
++				auto mapname = L"CommonLibSSEOffsets-v5-"s;
++				mapname += a_version.wstring();
++				const auto byteSize = used * sizeof(mapping_t);
++				if (_mmap.open(mapname, byteSize)) {
++					_id2offset = { static_cast<mapping_t*>(_mmap.data()), used };
++				} else if (_mmap.create(mapname, byteSize)) {
++					_id2offset = { static_cast<mapping_t*>(_mmap.data()), used };
++					std::size_t i = 0;
++					for (std::size_t id = 0; id < offsets.size(); ++id) {
++						if (offsets[id] != 0) {
++							_id2offset[i++] = { static_cast<std::uint64_t>(id), static_cast<std::uint64_t>(offsets[id]) };
++						}
++					}
++				} else {
++					return stl::report_and_error("failed to create shared mapping"sv, a_failOnError);
++				}
++				return true;
++			}
++		}
++
+ 		try {
+ 			istream_t in(a_filename.data(), std::ios::in | std::ios::binary);
+ 			header_t header;
